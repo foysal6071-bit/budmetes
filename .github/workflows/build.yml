@@ -1,0 +1,61 @@
+name: Build and Release
+
+on:
+  push:
+    paths:
+      - 'BudMates.zip'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip project
+        run: |
+          test -f BudMates.zip || { echo "BudMates.zip not found in repo root"; exit 1; }
+          unzip -q BudMates.zip -d "$RUNNER_TEMP/src"
+          SETTINGS=$(find "$RUNNER_TEMP/src" -name settings.gradle.kts | head -n 1)
+          test -n "$SETTINGS" || { echo "No Android project inside the zip"; exit 1; }
+          echo "PROJECT=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Restore keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE_BASE64" || { echo "Add the KEYSTORE_BASE64 secret first"; exit 1; }
+          echo "$KEYSTORE_BASE64" | base64 -d > "$PROJECT/release.p12"
+
+      - name: Build optimized signed APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle -p "$PROJECT" assembleRelease --no-daemon
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="BudMates-v1.0.${GITHUB_RUN_NUMBER}.apk"
+          cp "$PROJECT/app/build/outputs/apk/release/app-release.apk" "$APK"
+          gh release create "v1.0.${GITHUB_RUN_NUMBER}" "$APK" \
+            --target "$GITHUB_SHA" \
+            --title "BudMates v1.0.${GITHUB_RUN_NUMBER}" \
+            --notes "Signed and optimized release build."
